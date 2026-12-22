@@ -38,23 +38,19 @@ FILES = {"fixed": S.REPO / "results/neutron/rescore_final_fixed.json",
          "any": S.REPO / "results/neutron/rescore_final_full.json"}
 METRIC = "dE_theirs_int_snap"
 CRASHED_COUNT_AS_FAILURE = True
-FAIL_Y = 60.0
 ORDER = ["White Orchard", "Tulip Field", "Great Wall", "Flower (style-transferred)"]
 
 LABELS = {
-    "mdn_only": "MDN only (reported)",
-    "pso_random_init": "PSO, random init (reported)",
     "neutron": "NEUTRON (reported)",
-    "fixed": "INDIGO, their materials",
-    "any": "INDIGO, materials free",
+    "fixed": "INDIGO, constrained to the materials NEUTRON selected",
+    "any": "INDIGO",
     "y": r"Image-mean $\Delta E_{00}$ (their physics)",
     "b_y": r"$\Delta E_{00}$ (their physics)",
     "b_x": "Chrome design (their Table 1)",
     "fail": "failed",
     "Flower (style-transferred)": "Flower\n(style-transferred)",
 }
-REPORTED_STYLE = {"mdn_only": ("s", "#BDBDBD"), "pso_random_init": ("D", "#7F7F7F"),
-                  "neutron": ("o", S.INK)}
+REPORTED_STYLE = {"neutron": ("o", S.INK)}
 ARM_COL = {"fixed": S.OI["blue"], "any": S.OI["orange"]}
 
 
@@ -105,10 +101,9 @@ def write_caption(reported, pics, cr, free_cr, free_row, order, missing, notes):
         "\\caption{\\textbf{INDIGO against NEUTRON on NEUTRON's own targets, scored in NEUTRON's "
         "physics.} All INDIGO stacks are re-simulated with NEUTRON's transfer-matrix code and "
         "whole-nanometer thicknesses. \\textbf{a}, image-mean $\\Delta E_{00}$ for the pictures of "
-        "their Table 2. Gray markers are the values they report for MDN only, PSO with random "
-        "initialization, and NEUTRON. INDIGO is shown with each picture's own material set "
-        "(their materials) and choosing from their 20 materials (materials free): circles are means "
-        "with 95\\% intervals, dots are individual colors. "
+        "their Table 2. Black markers are the values NEUTRON reports. INDIGO is shown constrained to "
+        "the materials NEUTRON selected for each picture (blue) and choosing freely from their 20 "
+        "materials (orange): circles are means with 95\\% intervals, dots are individual colors. "
         f"For each picture, {'/'.join(map(str, sorted(n_per)))} colors were drawn with replacement, "
         "with probability proportional to pixel count, from the picture's "
         f"{min(counts):,}--{max(counts):,} unique colors, so their mean estimates the image mean. "
@@ -116,7 +111,8 @@ def write_caption(reported, pics, cr, free_cr, free_row, order, missing, notes):
         f"{', '.join(missing)} could not be identified in their repository." + crash +
         " The dashed line marks $\\Delta E_{00} = 2$. \\textbf{b}, the chrome target. Designs "
         "I--V are their Table 1 material combinations, in their order (ranked best to worst by "
-        "NEUTRON), so their series rises by construction; INDIGO is given the same materials. "
+        "NEUTRON), so their series rises by construction; INDIGO (blue) is constrained to the same "
+        "materials. "
         "The orange dotted line is INDIGO choosing freely from the pool with chromium excluded "
         f"({'/'.join(chem(m) for m in free_row['materials'])}, $\\Delta E_{{00}} = {free_cr:.2f}$); it is one "
         "result for the same target, drawn across every design for comparison. NEUTRON reports no "
@@ -135,8 +131,11 @@ def main():
                           top=0.8, wspace=0.28)
     ax, bx = fig.add_subplot(gs[0]), fig.add_subplot(gs[1])
     rng = np.random.default_rng(0)
-    off = {"mdn_only": -0.3, "pso_random_init": -0.18, "neutron": -0.06, "fixed": 0.1,
-           "any": 0.3}
+    off = {"neutron": -0.25, "fixed": 0.0, "any": 0.25}
+    # Linear axis from 0 to just above the largest value plotted.
+    top = max([float(np.max(pics[n][a]["vals"][np.isfinite(pics[n][a]["vals"])]))
+               for n in order for a in pics[n]]
+              + [reported["pictures_table2"][n]["neutron"] for n in order]) * 1.06
     notes = []
     for i, name in enumerate(order):
         t = reported["pictures_table2"][name]
@@ -149,7 +148,7 @@ def main():
             fin = np.isfinite(v)
             n_fail = int((~fin).sum())
             x = i + off[arm] + rng.uniform(-0.055, 0.055, v.size)
-            y = np.where(fin, np.clip(v, 0.01, None), FAIL_Y)
+            y = np.where(fin, v, top * 1.06)   # failed rows sit on the band above the data
             ax.scatter(x, y, s=1.6, lw=0, alpha=0.45, color=ARM_COL[arm], zorder=2,
                        rasterized=True)
             if n_fail and not CRASHED_COUNT_AS_FAILURE:
@@ -170,16 +169,14 @@ def main():
                         elinewidth=0.9, capsize=0, zorder=5)
     ax.axhline(2, color=S.GREY, lw=0.6, ls=(0, (3, 2)), zorder=1)
     any_fail = any(not np.all(np.isfinite(pics[n][a]["vals"])) for n in order for a in pics[n])
-    ax.set_yscale("log")
-    if any_fail:
-        ax.axhspan(FAIL_Y / 1.6, FAIL_Y * 1.6, color="#F2F2F2", lw=0, zorder=0)
-        ax.set_ylim(0.01, FAIL_Y * 1.6)
-        ax.set_yticks([0.01, 0.1, 1, 10, FAIL_Y])
-        ax.set_yticklabels(["0.01", "0.1", "1", "10", LABELS["fail"]])
+    if any_fail:                             # failed rows on a band above the data
+        ax.axhspan(top, top * 1.12, color="#F2F2F2", lw=0, zorder=0)
+        ax.set_ylim(0, top * 1.12)
+        ticks = [t for t in ax.get_yticks() if t <= top]
+        ax.set_yticks(ticks + [top * 1.06])
+        ax.set_yticklabels([f"{t:g}" for t in ticks] + [LABELS["fail"]])
     else:                                    # no failed rows: no "failed" band
-        ax.set_ylim(0.01, 30)
-        ax.set_yticks([0.01, 0.1, 1, 10])
-        ax.set_yticklabels(["0.01", "0.1", "1", "10"])
+        ax.set_ylim(0, top)
     ax.set_xticks(range(len(order)))
     ax.set_xticklabels([LABELS.get(n, n) for n in order])
     ax.set_xlim(-0.55, len(order) - 0.45)
