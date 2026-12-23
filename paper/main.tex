@@ -1,0 +1,347 @@
+% INDIGO paper skeleton, revised 17 Nov 2026 against results/paper (strong rerun, tier B split,
+% marginal returns, NEUTRON pilot, figures 1/2/3/8).
+% Guide notes are bullet lists of the points to make. They are not prose: Ari writes every sentence.
+% Delete each \guide block as you write its paragraph, or hide them all with \showguidesfalse.
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\PassOptionsToPackage{obeyspaces,spaces}{url}
+\usepackage[super,sort&compress]{natbib}
+\usepackage[hidelinks]{hyperref}
+\makeatletter\g@addto@macro\UrlBreaks{\do\_\do\,\do\{\do\}\do\|}\makeatother
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{4pt}
+\sloppy
+
+% ---- guide notes: \guide{heading}{\item point \item point ...}
+\newif\ifshowguides \showguidestrue
+\newcommand{\guide}[2]{\ifshowguides\par\smallskip\noindent
+  {\small\textsf{\textbf{#1}}%
+  \begin{list}{--}{\leftmargin=1.6em \itemsep=1.5pt \parsep=0pt \topsep=3pt \partopsep=0pt}
+  #2
+  \end{list}}\par\smallskip\fi}
+% legacy boxed slot, kept only so an old paragraph pasted back still compiles
+\newif\ifshowslots \showslotsfalse
+\newcommand{\slot}[5]{\ifshowslots\par\medskip\noindent
+  \fbox{\parbox{0.97\linewidth}{\raggedright\small
+  \textbf{#1}\\\textbf{Claim:} #2\\\textbf{Evidence:} #3\\\textbf{Status:} #4\\\textbf{Cite:} #5}}\par\medskip\fi}
+% red placeholder: [source | the job that fills it]
+\DeclareRobustCommand{\ph}[1]{\textcolor{red}{[\expandafter\nolinkurl\expandafter{\detokenize{#1}}]}}
+% file path or json key
+\DeclareRobustCommand{\fp}[1]{\expandafter\nolinkurl\expandafter{\detokenize{#1}}}
+\newcommand{\figslot}[2]{\par\smallskip\noindent\textcolor{blue}{\textbf{[#1 here]} #2}\par\smallskip}
+\newcommand{\dE}{\Delta E_{00}}
+
+\title{INDIGO: Inverse Design of Structural Color from User-Supplied Materials with Learned Proposals and Simulator-Verified Search}
+\author{Ari Kalinsky\textsuperscript{1}, Oliver Hinder\textsuperscript{1}, Paul Leu\textsuperscript{1}, Jungtaek Kim\textsuperscript{2}\\[4pt] (+ more ?)
+\small \textsuperscript{1}University of Pittsburgh \quad \textsuperscript{2}University of Arkansas}
+\date{December 22, 2026. Target: Digital Discovery (RSC), Full paper.}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+% One paragraph, 50 to 250 words, no method detail, no figures, no citations (journal rule).
+A structural color is produced by light interacting with a specific stack of thin materials, so any target color yields a distinct design problem. Learned tools for that problem are trained against a fixed list of materials, which means a laboratory holding its own measured optical constants cannot directly use them; INDIGO removes that constraint. The model reads whatever materials the user supplies (as measured $n$, $k$ values) and proposes complete layer stacks for a target color; a physics simulator then checks every proposal and refines the thicknesses of the best. Across 1,000 test targets INDIGO reaches a color difference below two CIEDE2000 units on 97.2\% of them, against 78.3\% for classical multistart gradient optimization at the same search budget. The separation between the methods is largest on saturated targets. On the targets of a previously published method limited to specific materials, INDIGO matches the target colors more closely than the specialized method. INDIGO also enforces design constraints such as layer count, permitted materials, and thickness bounds as it generates each stack rather than filtering afterwards. A laboratory can supply its own measured materials and receive simulator-verified stacks; the code is available at \url{https://github.com/arikalinsky14/INDIGO}, and both test sets and the trained model will be deposited with the paper.
+\end{abstract}
+
+%=====================================================================
+\section{Introduction}
+
+
+Structural coloration involves engineering microscopic structures, on the same length scale as visible light, so that their interaction with light produces perceptible color. These techniques are particularly useful in applications that require durability, stability, and environmental friendliness \cite{wang2023review, rorem}. Such properties have applications in printing, decoration, sensing, displays, and colored photovoltaics \cite{wang2023review, rorem}. 
+
+Inverse design of structural colors is many-to-one and physics constrained; a variety of combinations of materials may yield the same target color, and the color produced by light-material interface is inherently physics-based \cite{marev}. 
+
+The primary differentiator between INDIGO and similar machine learning techniques is that INDIGO does not have a set material vocabulary.  OptoGPT outputs a fixed 18-material vocabulary \cite{optogpt}, and NEUTRON has a fixed 20-material vocabulary with a set five-layer template \cite{neutron}. INDIGO's custom vocabulary allows any lab with its own materials and individual spectra measurements to perform effective inverse design. 
+
+Classical optimization methods applied to inverse-design yield formidable results, setting a high benchmark for novel techniques like INDIGO \cite{tikh1996, tikh2007}. On near-grey, $C^*<8$, targets, the classical multistart gradient optimizer, used as a baseline here, reaches $\dE<2$ standards (n = 102, tier A+B) for 98.0\%  of design problems. However, such methods are weaker for high-chroma structures: 82.7\% meet standards at $8 \le C^* < 30$ and 69.2\% at $C^* \ge 30$. This area is where INDIGO excels, reaching 99.3\% and 94.3\% respectively.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{fig1_pipeline}
+  \caption{The INDIGO pipeline. A user supplies a pool of materials, each given as refractive index $n$ and extinction coefficient $k$, and a target color in CIELAB. The model proposes $N$ candidate stacks from that pool one layer at a time, masking any token that would violate a design constraint. Each candidate is simulated by the transfer-matrix method and ranked by $\dE$ to the target; the highest-ranked stacks are then refined by gradient descent on their thicknesses. Since material sets are model inputs, a new set of materials needs no retraining.}
+  \label{fig:pipeline}
+\end{figure}
+
+INDIGO treats the material set as a customizable input; an autoregressive transformer model reads the user's pool of measured $n$ and $k$ curves and a target color, and proposes complete stacks, which a transfer-matrix simulation then ranks and refines (Fig.~\ref{fig:pipeline}).
+
+INDIGO's pipeline spends a notable amount of compute at inference time as opposed to model training. Based on the scaling laws measured, more pretraining has fast-diminishing returns on this task, while search over generated structures yields large reductions in $\dE$ \cite{porian, kaplan, chinchilla}.
+
+Across all design scenarios, INDIGO reaches $\dE<2$ on 97.2\% of 1,000 held-out targets against the classical method's 78.3\% at the same search budget. Against prior learned work, INDIGO was run on the only quantitative targets NEUTRON reports, its chrome-replacement problem and its photographs reproduced color by color. In NEUTRON's own color scoring pipeline, INDIGO comes closer than their published result on all nine designs. Constraints on layer count, permitted materials and thickness are enforced during generation rather than filtered afterwards, so no candidate is wasted on an infeasible design. No prior method in this literature reports a new material test-set success rate, so INDIGO's is the first published figure of its kind for this task.
+
+This paper makes four contributions. The first is a proposer that conditions on the material set supplied at inference rather than on a fixed vocabulary: the pool is read as an unordered set of 4 to 32 measured $n,k$ curves, and each layer's material is selected from that pool as the stack is built, to a depth of 2 to 10 layers. The second is an equal-budget comparison of INDIGO against classical multistart gradient optimization across 1000 test targets, with the two methods matched on candidate count, refinement and seed. The third is an evaluation on real materials held out of training. The fourth is a head-to-head on NEUTRON's own materials, geometry and targets. Code, the test sets, the production checkpoint and an interactive demonstration will be published with the paper.
+
+%=====================================================================
+\section{Related work}
+% Digital Discovery allows this inside the Introduction; fold in if preferred. No figures.
+
+Classical optimization techniques have no training phase, making each inference independent: a structure is proposed, scored against the target, and refined, and nothing learned while solving one design carries to the next. Needle optimization is perhaps the most prominent example of this \cite{tikh1996, tikh2007}; thin layers are inserted at the positions where they most improve the match to the target, and the thicknesses are re-optimized after every insertion, so the structure is built and tuned at once. Particle swarm and gradient-based methods are also inference-independent, and the first is what NEUTRON uses to polish its network's proposals \cite{neutron}. What separates these techniques is not the thickness optimization, which is continuous and (particle swarm aside) usually gradient-based, but how the discrete part of a design is chosen, the materials. INDIGO's baseline is chosen as the simplest method in that space (Section~\ref{sec:methods}).
+
+Learned approaches to inverse design all accommodate the same inverse design problem: since multiple structures produce the same color, a regression onto design is pulled between valid answers and settles near their average, which is often not a good answer. Tandem networks remove the conflict by changing what is penalized; a forward model is trained first to predict the color of a given stack, and the design model is then trained through it, so any stack that produces the target color incurs no loss, whichever valid answer it lands on \cite{liu2018}. Mixture density networks keep the error in design space but stop predicting a single point, returning instead distributions where several distinct stacks can be high probability \cite{unni2020, unni2021}; NEUTRON's proposer works this way. Generative models follow the same instinct with different machinery, learning to sample designs conditioned on the target \cite{glonet, dai2022}. Reinforcement learning abandons the regression altogether, building a stack one layer at a time and scoring only the finished structure \cite{omlppo}. OptoGPT reaches that end differently, decoding a stack as a token sequence of up to 20 layers, which gives a distribution over whole designs that can be sampled repeatedly; it also enforces design constraints at inference by resampling that distribution \cite{optogpt}. Each of these resolves the many-to-one problem, but none loosens the material set. The material vocabulary is fixed when the model is trained, so a new material means a new vocabulary, which means retraining.
+
+NEUTRON is the closest prior work to INDIGO because it makes the same two choices: it conditions on measured $n$ and $k$ rather than on material identity alone, and it treats color matching under CIEDE2000 as the task itself. NEUTRON solves all inverse design problems in two stages. First, a mixture density network with a material-classification head, which they call the M3DN, selects the material combination and predicts initial thicknesses. Next, particle swarm optimization \cite{pso} then refines the four free thicknesses, leaving the materials and the 100 nm back reflector untouched. The first stage is their contribution, the second an off-the-shelf algorithm \cite{neutron}. 
+
+OptoGPT is broader in scope, covering filters, absorbers and structural color across a 400 to 1100 nm spectral range, wider than that of human vision. Each of its tokens names a material from a fixed list rather than carrying that material's optical constants, and it emits a design in a single pass without a simulator in the loop \cite{optogpt}. NEUTRON selects from 20 candidate materials (10 metals, 10 dielectrics) to fill a fixed five-layer template with predetermined layer roles and a 100 nm back reflector. Those materials are supplied as $n$ and $k$ sampled over 400 to 700 nm, and only the four remaining layer thicknesses are optimized. NEUTRON reports no test-set evaluation of its complete method. Its quantitative comparisons are a single chrome target and five pictures, which is why Section~\ref{sec:neutron} runs the head-to-head rather than quoting one.
+
+INDIGO differs from NEUTRON in four notable ways. The material pool is an inference-time input rather than a fixed vocabulary; the layer count is free between 2 and 10 rather than fixed at five; materials held out of training are evaluated at test time; and structures are generated autoregressively. These features together are new, but INDIGO's mechanisms are not all original. Autoregressive decoding and inference-time constraint masking are both OptoGPT features \cite{optogpt}, applied here over an arbitrary pool rather than a fixed one.
+
+The strategy of INDIGO is that sampling many candidates pays off when you have an exact verifier to rank them. This is the pattern behind best-of-N sampling with a checker\cite{snell,alphacode}. In structural color, the verifier is a physics simulator \cite{jll}, making it exact and relatively inexpensive. 
+
+INDIGO's ability to work with materials held out of training rests on two ingredients, both well established in machine learning. A set encoder passes every material in the pool through the same small network and combines the results in a way that depends on neither their order nor their number \cite{deepsets, settransformer}, building on the transformer architecture \cite{transformer}. An ordinary network would instead learn what to expect of the first input, the second, and so on, and would fail when a pool is reordered or resized. A pointer head then chooses a material by scoring the pool entries rather than a fixed category (material) list \cite{pointernet}. Together these techniques let the model judge a material by the optical constants it carries rather than by its name.
+%=====================================================================
+\section{Methods}\label{sec:methods}
+% Audience: chemists and materials scientists. Say what each part conditions on and why.
+
+\subsection{Problem and physics}
+
+Properly scoring inverse-design results (and generating training data) requires trusted results in the forward design process. INDIGO leverages JaxLayerLumos \cite{jll} , which employs a transfer-matrix method\cite{macleod} for forward design. Given an ordered stack of materials and thicknesses, JLL returns a trusted physics-bound reflectance. JLL is differentiable, which is what makes thickness refinement in Section~\ref{sec:search} possible. 
+
+A design is judged by its human-perceptible color, so every simulated spectrum is carried through the standard colorimetric chain. The reflectance at each wavelength is weighted by the spectral power of the D65 illuminant and by the three color-matching functions of the CIE 1931 two-degree standard observer, then integrated to give the tristimulus values $X$, $Y$ and $Z$ \cite{cie015}. These are converted to CIELAB coordinates
+$L^*$, $a^*$ and $b^*$ against the D65 white point, a space constructed so that equal distances correspond approximately to equal perceived differences, and the separation between a design and its target is measured by CIEDE2000,  written as $\dE$,  \cite{ciede2000}; this is the objective INDIGO minimizes. Chroma, which measures how far a color sits from the neutral axis, follows from the same coordinates:
+\begin{equation} C^{*} = \sqrt{a^{*2} + b^{*2}} \end{equation}
+
+
+\subsection{Materials and dataset}
+
+Real materials are taken from the JaxLayerLumos library \cite{jll} and resampled onto a common 128-point grid, spaced uniformly in frequency, so that every material reaches the model as the same number of $n$ and $k$ values regardless of how its source data were sampled. Of the 34 materials available, 26 are used to build training pools and 8 are withheld entirely: Au, Pt, TiN, GaAs, Ge, ITO, ZnO and Al$_2$O$_3$. These were not drawn at random. They were chosen to span the optical classes present in the library, with Au and Pt as noble metals, TiN a refractory conductor, GaAs and Ge semiconductors, ITO a transparent conducting oxide, ZnO a wide-bandgap semiconducting oxide and Al$_2$O$_3$ as a metallic material, so that generalization to materials held out of training is not measured on a single kind of optical behavior.
+
+INDIGO's training relies on the generation of synthetic materials since generalization to unseen materials would not be feasible under a limited training set of 26 materials. Synthetic materials widen the distribution and ensure the model doesn't memorize $n$, $k$ spectra values (Fig.~\ref{fig:diversity}). Real materials make up 15\% of INDIGO's material pool data, with synthetic materials  sourced from three generators composing the rest: a parametric Lorentz oscillator model\cite{bornwolf}  covers 30\%, interpolation between two real materials in permittivity space covers 13\%, and a small Lorentz-form correction applied to a real material has the remaining 42\%. All three synthetic generation methods are Kramers-Kronig consistent \cite{kk}, so the model is never trained on dispersion that no physical medium could exhibit, even where no real material has exactly those constants.
+
+\begin{figure}
+    \centering
+    \includegraphics[width=1.0\linewidth]{fig2_diversity.png}
+    \caption{\textbf{Material diversity and target color diversity in the training and test data.} \textbf{a}, Material diversity: $n$ and $k$ at 552.2 nm for held-in real materials, held-out real materials and 6000 synthetic draws, showing that the synthetic generators cover and extend the optical range of the real library. \textbf{b}, \textbf{c}, Target color diversity: target colors in the $a^*b^*$ plane for test set tiers A and B, colored by structure source, with rings at $C^*=8$ and $C^*=30$ marking the chroma bucket boundaries used in the results.}
+    \label{fig:diversity}
+\end{figure}
+
+
+Each of INDIGO's 40M training points is generated independently. The material pool size is uniform between 4 and 32, with each material generated as described above. The layer count is a truncated Poisson between 2 and 10, and all thicknesses are on a 2 to 200 nm grid in 2 nm steps. A stack of materials is generated by selecting each layer's material and thickness uniformly at random from the pool and grid, and simulating. Grays are deliberately undersampled: any structure with $C^* < 8$ has an 80\% chance of being resampled. Additionally, 20\% of data points take a different path inspired by \cite{Jungtaek}: a saturated target is drawn first, with $C^*$ between 60 and 110 and $L^*$ between 25 and 75, and a two-stage search then looks for a structure that reaches it, ranking 24 random candidates by $\dE$ before refining the best one's thicknesses over 12 gradient steps, snapping back to the 2 nm grid and re-simulating so the stored color matches the discrete structure. 
+
+INDIGO is evaluated on two test tiers, Tier A measures in-distribution material performance whereas tier B measures generalization to unseen materials. Tier A's material pools are drawn from exactly the same process used to make the training set. Tier B pulls from the 8 held-out real materials, plus synthetic materials based on them. Tier B's realized pool slot composition makes it a fair assessment of true generalization: 15\% bare held-out reals, 42\% perturbations and 13\% interpolations of them, 30\% parametric Lorentz. While parametric Lorentz generation is the same as training, this method is intended to generate a unique material every time. Additionally, since each of these targets come from a simulated stack, all colors are reachable and the pass rate is meaningful.
+
+\subsection{Model}
+
+The first step of INDIGO's architecture is the material encoder (Fig.~\ref{fig:architecture}): all materials in the pool are independently passed through an identical neural network \cite{deepsets,settransformer}. No positional information is attached, so INDIGO's results are independent of the order that the material pool is presented in. Material embeddings are then self-attended so that each material is encoded with relevant information from other materials in the pool \cite{transformer}.
+
+Structures are generated autoregressively, one layer at a time, with each layer conditioned on the target and on the layers already placed. Generation continues until a stop token is drawn or the ten-layer limit is reached. At every step, the target Lab value and the partially generated structure are read by the decoder, which then gathers information from the material pool with cross-attention \cite{transformer}. Each material embedding is concatenated with the decoder's state and passed through the pointer head\cite{pointernet}, a network shared across all slots, which scores every material-thickness combination at once. Slots beyond the pool's actual size are masked out before the choice is made. Because that head holds no per-material weights, a material enters the model only through its encoded $n$ and $k$, which is what lets one trained network serve a pool of any size or composition, including materials held out of training.
+
+\begin{figure}
+    \centering
+    \includegraphics[width=1.0\linewidth]{fig3_architecture.png}
+    \caption{\textbf{The INDIGO model.} Each material in the pool is encoded from its $n$ and $k$ by the same shared network, then self-attended so each embedding carries context from the rest of the pool. At every step, a decoder reads the target color and the layers placed so far, attends over the pool, and a pointer head scores every material-thickness pair, or a stop token, to choose the next layer.}
+    \label{fig:architecture}
+\end{figure}
+
+The production model has 11.3 million parameters, with a 352-dimensional representation and 11 attention heads throughout. Most of its depth goes to reading the material pool, with six encoder layers against a single decoder layer. It was trained for one pass over about 40M examples with AdamW \cite{adamw} , a learning rate of $3.104\times10^{-4}$, batch size 256 and seed 42. The production learning rate was chosen by a sweep at this model size: it was the highest rate that did not diverge, and it gave the lowest full-pipeline $\dE$.
+
+\subsection{Inference-time search}\label{sec:search}
+
+INDIGO's inference is cleanly separated into three key steps: 
+
+\textbf{Propose. }INDIGO first samples complete stacks from the model at temperature 1.0; any duplicates are removed before anything is simulated. Constraints are enforced by masking end logits per infeasible token, making it so infeasible stacks are never generated \cite{optogpt}. Such constraint types include allowed material subsets, per-layer identities, per-layer material sets, forbidden adjacencies, individual layer thickness ranges, total thickness, layer count, ordering and symmetry. When this is not possible, INDIGO checks the stack at the end of generation, and discards any incompliant structures.
+
+\textbf{Verify and Select. }Every unique candidate is simulated  and the rest are ranked by ascending $\dE$ . All reported results use $N = 250$ candidates with the top 10 kept for refinement. This is the step that adds trust, any reported design is verified by the simulator.
+
+\textbf{Refine.} The refinement step adjusts the thicknesses of each layer, but never the material sequence. INDIGO uses a projected gradient descent inside per-layer thickness bounds, with a parameter-free step size (DoG\cite{dog}), run for 100 steps in the paper runs, enabled by JLL \cite{jll}.
+
+The pipeline also has the ability to score and select structures based on thickness robustness, estimated as the stack's $\dE$ gradient relative to material thickness. Enabling this changes the objective to $\dE + \lambda R$.
+
+
+\subsection{Baseline and evaluation protocol}
+The classical baseline (multistart gradient descent) includes the same pipeline, except with the transformer model removed from the proposal step. Instead, material sequences and thicknesses are drawn at random, uniformly over the allowed tokens, with the layer count from the same truncated Poisson used to build the training data. Every candidate is simulated and ranked, and the best are refined by gradient descent on thicknesses. Its candidate budget, refinement steps, seeds, and simulator are held identical to INDIGO's: 250 candidates, the top 10 kept, 100 refinement steps, seed 42, the same constraint masking and the same targets. The comparison in Section~\ref{sec:headline} therefore isolates where proposals come from rather than how much compute each method is given.
+
+Test tiers A and B both contain 500 targets per tier, with identical targets across all evaluated methods. We measure the percent of designs that fall below $\dE$ thresholds of 1, 2, 3 and 5, along with the median $\dE$. Since both methods ran on the same targets we also report paired differences, with 95\% bootstrap percentile intervals over 2000 resamples of the rows \cite{bootstrap}. The chroma buckets ($C^*<8$, $8 \le C^* < 30$, $C^* \ge 30$) were fixed before any comparison.
+
+NEUTRON reports no test-set success rate, so the comparison had to be run on the two tasks its paper does report. The first is chrome (Cr) replacement: designing a stack (without Cr) whose reflected color matches bulk chromium, for which their Table 1 gives five designs between 0.8 and 1.6 $\dE$. The second is picture reconstruction: a photograph is quantized to its unique colors, a stack is designed for each, and their Table 2 reports the mean $\dE$ over the image. We ran two comparison arms. The fixed arm holds each NEUTRON design at its own five materials and lets INDIGO choose only thicknesses. This arm trusts the results of their original material-selection neural network, and isolates the comparison to just NEUTRON's particle swarm optimizer. The free arm keeps their five-layer geometry but lets INDIGO pick any materials from their 20-material list. The free arm is a fair comparison because the fixed material combinations come from NEUTRON's architecture choices, not as limitations from the tasks. For the pictures, both arms apply directly. For chrome, the fixed arm gives one result per Table 1 design, since each entry is a different material choice, so unconstrained materials collapses into a single problem. Both arms use the paper's search settings (250 candidates, top 10 refined for 100 steps), with thicknesses rounded to whole nanometers to match NEUTRON's integer constraint. All scoring uses NEUTRON's own color pipeline; on these stacks it differs from ours by a median of 0.02 to 0.04 $\dE$, so the results in Section~\ref{sec:neutron} do not depend on that choice.
+
+\subsection{Scaling protocol}
+The advantages of scaling the INDIGO system are explored in an IsoFLOP sweep: 55 runs over six compute budgets from $1.0\times10^{14}$ to $2.5\times10^{16}$ FLOPs. Runs within a single FLOP budget vary model size $N$ and training datapoints $D$ negatively, with the learning rate tuned separately for each run. Within each budget the loss is interpolated against parameter count with Akima \cite{akima} and the minimum of that curve is taken as the budget's compute-optimal size. The resulting $N^\star(C)$ is fitted as a power law under the Porian correction\cite{porian}, following the compute-optimal scaling literature\cite{kaplan,chinchilla}. On validation cross-entropy every budget has an interior minimum, so the law is fitted on all six. On greedy $\dE$ the largest budget's minimum sits on the edge of the swept range, so that budget is excluded from the $\dE$ fit. More details are given in the ESI.
+
+%=====================================================================
+\section{Results and discussion}
+
+\subsection{Headline: INDIGO vs classical, tiers A and B}\label{sec:headline}
+
+At a pass criterion of $\dE < 2$, INDIGO reaches 97.2\% [96.1, 98.2] against the baseline's 78.3\% [75.7, 80.8] over the 1,000 targets of tiers A and B at equal search budget (Fig.~\ref{fig:headline}). This performance difference is not dominated by a single tier of test set: INDIGO and the baseline score 97.4\% vs 78.0\% respectively in tier A, and 97.0\% vs 78.6\% in hold-out tier B.
+
+\begin{figure}
+    \centering
+    \includegraphics[width=1.0\linewidth]{fig4_headline.png}
+    \caption{\textbf{INDIGO reaches low $\dE$ on more targets than the classical baseline at the same search budget.} Each curve shows the fraction of the 500 targets in a tier whose final design falls below a given $\dE$, so a higher curve is better. Both methods use 250 candidates with the top 10 refined for 100 steps; vertical lines mark $\dE = 1$, 2 and 3.}
+    \label{fig:headline}
+\end{figure}
+
+The separation is sharpest at the strict end. At $\dE<1$ the paired gap is roughly twice the  $\dE<2$ headline, $+36.3$\% [$+33.2\%$, $+39.3$\%] pooled, and it closes to $+9.5\%$ at $\dE<3$ and $+2.9$\% at $\dE<5$.  
+
+
+
+
+
+
+\begin{table}[h]\centering\small
+\caption{Share of 500 targets per tier under each $\dE$ threshold (percent) and median $\dE$. All runs: $N$ candidates, top 10 refined for 100 steps, seed 42, checkpoint \fp{4fd024434fcc0c02}. 95\% bootstrap intervals shown for the headline threshold; intervals for every cell are in the ESI.}
+\begin{tabular}{llcccccc}\toprule
+Tier & Method & $N$ & $<1$ & $<2$ [95\% CI] & $<3$ & $<5$ & Median\\\midrule
+A & INDIGO & 250 & 92.6 & 97.4 [95.8, 98.6] & 97.8 & 98.4 & 0.27\\
+A & INDIGO & 50 & 81.8 & 95.4 [93.4, 97.2] & 97.4 & 98.4 & 0.42\\
+A & Classical & 250 & 54.8 & 78.0 [74.2, 81.6] & 86.8 & 95.8 & 0.82\\\midrule
+B & INDIGO & 250 & 91.8 & 97.0 [95.4, 98.4] & 97.6 & 98.2 & 0.21\\
+B & INDIGO & 50 & 81.4 & 94.0 [91.8, 96.0] & 97.6 & 98.0 & 0.36\\
+B & Classical & 250 & 57.0 & 78.6 [75.0, 82.2] & 89.6 & 95.0 & 0.69\\\bottomrule
+\end{tabular}\end{table}
+
+\subsection{Where the model helps: by target chroma}
+
+Near-gray colors are essentially perfected by both methods: at $C^*<8$  INDIGO reaches $\dE < 2$ in 100\% of tests, and the baseline reaches it 98.0\% of the time, with the 95\% CI going up to 100\%; this is measured in a bucket of n = 102 pooled, 60 in tier A and 42 in tier B. Since near-neutral colors are reachable by many stacks, proposal quality barely matters.
+
+The gap in $\dE < 2$ compliance between the methods grows monotonically with color saturation: $+2.0\%$ at $C^*<8$, $+16.6\%$ at $8 \le C^* <30$, and $+25.2\%$ at $C^* \ge 30$, recorded with the pooled test tiers (Fig.~\ref{fig:paired}). This is because saturated colors need particular material and thickness combinations, which is exactly what a learned proposer can supply and random sampling cannot (examples in Fig.~\ref{fig:examples}). Shifting away from difference percentages into absolutes, at $C^* \ge 30$ the baseline reaches 69.2\% while INDIGO reaches 94.3\%.
+
+
+\begin{figure}
+    \centering
+    \includegraphics[width=0.5\linewidth]{fig5_paired.png}
+    \caption{\textbf{Per-target comparison: INDIGO beats the baseline on most targets.} Each point is one of the 1,000 test targets (tiers A and B pooled), placed by the final $\dE$ of the baseline (horizontal) and INDIGO (vertical) and colored by target chroma. Points below the diagonal are targets where INDIGO is closer. Dashed lines mark $\dE = 1$, and the bold numbers count targets in each quadrant.}
+    \label{fig:paired}
+\end{figure}
+
+
+\subsection{Generalization to materials held out of training}
+
+The performance of both tiers supports that the model is generalizing to unseen materials. Compliance to the $\dE < 2$ rule is 97.0\% [95.4, 98.4] on tier B against 97.4\% [95.8, 98.6] on tier A. The pass rates are nearly identical, with no evidence of a drop on unseen materials. If the model had memorized the materials it was trained on, the tier A compliance would be significantly higher than that of tier B. Prior methods did not claim generalization to unseen materials, so there is not an existing model to compare to here.
+
+Tier B can be split into stricter subsets. In 449 of its 500 rows, the pool contains at least one bare held-out real material rather than only synthetics derived from one. On these rows INDIGO passes 97.1\% [95.5, 98.7] at $\dE<2$, essentially the same as tier B overall. Having a held-out material available does not mean the model uses it, so we also checked the reported stacks themselves. INDIGO's final stack includes a held-out real material in 258 of the 449 rows (57.5\%), compared with 222 (49.4\%) for the baseline. INDIGO therefore shows no sign of avoiding unfamiliar real materials in favor of Lorentz synthetics, which may be more familiar. Further details can be found in the ESI. 
+
+\subsection{Search budget}
+
+Candidate count matters, but less than the proposer does. Raising $N$ from 50 to 250 lifts the pass rate at $\dE<2$ from 94.7\% [93.2, 96.0] to 97.2\% [96.1, 98.2], a paired difference of $+2.5\%$ [$+1.5\%$, $+3.6\%$]. At $\dE<1$ the same step is worth $+10.6\%$ [$+8.4$\%, $+12.9\%$], so the extra search buys fine-precision. The comparison across methods is more interesting: at $N = 50$, one fifth of the baseline's candidates, INDIGO reaches 94.7\% against the baseline's 78.3\% at $N = 250$, a paired gain of $+16.4\%$ [$+13.9\%$, $+19.0\%$] that is $+17.4\%$ [$+14.0\%$, $+21.0\%$] on tier A and $+15.4\%$ [$+11.6\%$, $+19.0\%$] on tier B. A laboratory running INDIGO at $N=50$ pays a fifth of the simulations and still gets much better results than the baseline.
+
+\begin{figure}
+    \centering
+    \includegraphics[width=1\linewidth]{fig6_examples.png}
+    \caption{\textbf{Example targets where INDIGO's gain over the baseline is typical to large.} Gain is the baseline's $\dE$ minus INDIGO's; columns show the target at the 75th, 90th, 95th and 99th percentile of gain within each chroma bucket. In each square, the left half is the target color and the right half is the color of the method's design, with its $\dE$ below. Beside each pair is INDIGO's stack, drawn on the substrate, with each layer colored by how its material was generated.}
+    \label{fig:examples}
+\end{figure}
+
+Neither component of INDIGO carries the result alone. Stripped of search, greedy decoding from the same checkpoint gives a median $\dE$ of about 12.1, nowhere near the threshold; stripped of the model, the search is the classical baseline of Section~\ref{sec:headline}.
+
+\subsection{Benchmark on NEUTRON's setting}\label{sec:neutron}
+
+In the picture task, a photograph is reduced to a set of colors, a stack is designed for each, and the score is the image average; each figure here is an average over 150 colors rather than a single design. INDIGO's image average falls below theirs on every picture in both arms (Fig.~\ref{fig:neutron}). With their materials held fixed, INDIGO reaches 1.53 [1.28, 1.84] on White Orchard against their 3.76, 1.46 [1.27, 1.66] on Tulip Field against 3.48, 2.12 [1.85, 2.43] on Great Wall against 5.69, and 1.12 [0.98, 1.27] on Flower against 3.93. Choosing materials freely cuts White Orchard to 0.56 [0.49, 0.63] and Tulip Field to 0.41 [0.35, 0.46], roughly a third of their fixed-material values, and leaves Flower relatively unchanged at 1.05 [0.89, 1.22]. Great Wall is the exception: freeing the materials raises the average to 3.08 [2.58, 3.61], worse than the fixed arm's 2.12, but still well under NEUTRON's 5.69. We postulate that their chosen materials are the better ones for the darkest colors, which dominate the Great Wall picture.
+
+The chrome task asks for a stack, with chromium excluded, whose reflected color matches bulk chromium. With each of their five designs held at its own materials, INDIGO is closer to the chrome target than NEUTRON reports on all five: 0.74, 0.20, 1.33, 0.20 and 0.67 against their 0.8, 1.2, 1.4, 1.6 and 1.6. Released to choose materials freely, INDIGO reaches 0.19 on the same target with a ZnO/Zn/Al$_2$O$_3$/ZnSe/Cu stack. 
+\begin{figure}
+    \centering
+    \includegraphics[width=1\linewidth]{neutron.png}
+    \caption{\textbf{INDIGO against NEUTRON on the targets from NEUTRON's paper, scored with NEUTRON's own color simulator.} Dashed line marks $\dE = 2$. INDIGO is run two ways: with NEUTRON's chosen materials fixed, so it only sets thicknesses, and with materials free, so it picks from NEUTRON's 20-material list. Thicknesses are rounded to whole nanometers, as in NEUTRON. \textbf{a}, Picture reconstruction: average $\dE$ over 150 colors from each of four pictures in NEUTRON's Table 2. Gray markers are NEUTRON's reported values, circles are INDIGO's averages with 95\% intervals, and small dots are individual colors. \textbf{b}, Matching the color of chromium without using it: designs I to V are NEUTRON's five material combinations from their Table 1, ordered from their best to their worst. The orange dotted line is INDIGO's single result with materials free.}
+    \label{fig:neutron}
+\end{figure}
+
+
+\subsection{Out-of-distribution targets}
+
+Every target in tiers A and B is reachable by some stack; the following discussion of gamut, or achievable color space by INDIGO, is obtained by entering targets which may not have a real solution. 28 Lab coordinates are chosen by hand (at the edges of perceptible color) rather than drawn from any structure, spanning the eight sRGB primaries, three single-axis sweeps, and four chromatic corners. Both runs use the same search setting, checkpoint, pool and seed as the rest of the paper. Both methods degrade sharply compared to the test tiers (Fig.~\ref{fig:gamut}). INDIGO's median $\dE$ rises from 0.24 on the test tiers to 2.61 and the baseline's from 0.77 to 8.83, and the pass rates at $\dE<2$ fall from 97.2\% and 78.3\% to 42.9\% and 7.1\% respectively. Neither method should be described as solving these targets, which we do not know is even possible, though the separation between them is wider here than on reachable ones.
+
+\begin{figure}
+    \centering
+    \includegraphics[width=0.75\linewidth]{fig7_gamut.png}
+    \caption{\textbf{On 28 hand-picked targets at the edge of perceptible color, INDIGO is closer than the baseline on every one.} Unlike the test tiers, these targets were not made from real stacks, so some may have no exact solution. Each tile has three vertical strips: INDIGO's result on the left, the target in the middle, and the baseline's result on the right, so each result sits next to the color it was asked for. $\dE$ is printed under each tile, INDIGO's in bold; lower is better. A dagger marks a target outside sRGB, which is clipped for display, while the printed $\dE$ still uses the true target. Both methods use 250 candidates with the top 10 refined for 100 steps.}
+    \label{fig:gamut}
+\end{figure}
+Within those 28, the misses concentrate at the four chromatic corners, each at $C^*=113$, where all designs $\dE > 2$ . INDIGO's median there is 6.83 against the baseline's 13.30. The chromatic corners vary in difficulty: saturated magenta comes within 3.2, while the saturated cyan is INDIGO's worst result anywhere at 14.2. INDIGO is closer than the baseline on every one of the 28 targets, these corners included.
+
+\subsection{Constraints in practice}
+
+The second arm of the NEUTRON example doubles as this paper's worked example of constraint enforcement. NEUTRON's template is three constraints at once: a layer count fixed at five, a per-layer restriction to their named material set, and a back layer pinned to one of their metals at 100 nm. INDIGO imposes all three by masking infeasible tokens as each layer is drawn. All 601 designs satisfy the template with no post-hoc filtering. Feasibility is not the interesting part; what matters is that the designs stay good inside that space, at a median $\dE$ of 0.58 under NEUTRON's scoring with 85.5\% below 2. 
+
+\subsection{Why search instead of a bigger model}
+
+Pretraining scale buys very little on this task. Across a thousand-fold range of compute, from $1.0\times10^{14}$ to $1.0\times10^{17}$ FLOPs, the best greedy median $\dE$ improves only from 11.89 to 9.12, still more than four times what a usable design has to reach (Fig.~\ref{fig:scaling}). Inference-time search on the single shipped model moves the same statistic from 12.12 to 0.27 on tier A and 0.21 on tier B (Fig.~\ref{fig:scaling}), crossing the $\dE<2$ threshold. Thus, INDIGO spends its compute at inference rather than in training. Two notes on the comparison: all scaling figures are measured on a validation slice rather than the test rows, and the shipped learning rate was tuned for search, so panel (a) reports production at its best greedy learning rate, 9.12, while panel (b) starts from the model actually shipped, 12.12. The two differ because the learning rate that is best for greedy decoding is not the one that is best for search. Across the production sweep, greedy $\dE$ is minimized at $9.7\times10^{-6}$ while pipeline $\dE$ is minimized at $3.1\times10^{-4}$, the rate we shipped. A higher rate leaves the model's output distribution broader, which costs a single greedy sample but gives the simulator a more diverse candidate set to verify.
+
+\begin{figure}
+    \centering
+    \includegraphics[width=1\linewidth]{fig8_scaling.png}
+    \caption{\textbf{Search buys more than scale, and the law that sized the model.} \textbf{a}, Greedy median $\dE$ against pretraining budget, each budget at its best model size and learning rate; the open marker is excluded from the $\dE$ fit (ESI). \textbf{b}, Median $\dE$ for the shipped model as search increases, tiers A and B. Panels \textbf{a} and \textbf{b} share the $\dE$ axis and the dashed $\dE = 2$ line. \textbf{c}, IsoFLOP curves on validation cross-entropy with the fitted $N^\star \propto C^{0.55}$ [0.51, 0.59], production configuration marked.}
+    \label{fig:scaling}
+\end{figure}
+
+The scaling law is reported here because it set the production configuration, not because the exponent is of interest on its own. Fitting all six IsoFLOP budgets on validation cross-entropy under the Porian correction gives $N^\star \propto C^{0.55}$ with a 95\% interval of [0.51, 0.59], alongside $D^\star \propto C^{0.49}$ (Fig.~\ref{fig:scaling}).
+
+\subsection{Limitations}
+
+\textbf{Physics related. }Every simulation in this paper is at a normal incidence, so we make no claims about how a design's color shifts with viewing angle. INDIGO also targets a single color under a single illuminant, not a reflectance curve. Two designs with the same $\dE$ may therefore have different reflectance spectra, and their colors may diverge under another illuminant.
+
+\textbf{Experiment related. }We report 95\% confidence intervals over the test targets. Because every run uses a single seed, these intervals do not capture variation between training runs or sampling seeds. Also, test-tier targets are reachable by construction, so pass rates on them are likely optimistic relative to arbitrary targets; only the gamut batteries test beyond this setting. We test generalization largely on synthetic material generations that come from the same generators (but different base materials) used in training, so, despite being designed to cover a wide range (see Materials and Dataset), they may not span the full range of unfamiliar optical behavior.
+
+\textbf{Open questions. }The search can score candidates on how much their color shifts under a thickness perturbation and minimize $\dE + \lambda R$ rather than $\dE$ alone, and every result reported here leaves that term at zero, so the objective throughout is pure $\dE$. A sensitivity figure would require a percent perturbation tolerance to evaluate it at. Without measured process data any number we gave would reflect an arbitrary rather than a manufacturing reality. The $\dE$ cost of a constraint is the second. Inference-time constraint enforcement does not reduce the number of usable designs at a given $N$, but it may change how closely the best feasible design can match a target. This is a property of the constraint a user imposes rather than of the method used, so we do not investigate this further.
+%=====================================================================
+\section{Conclusions}
+% Interpret; do not repeat the abstract. No figures.
+
+The key result of INDIGO is what pairing a prediction model and physics simulator makes possible. A learned proposer is only as trustworthy as whatever checks it, and in structural color the check is a physics simulator that is both exact and cheap, so every design INDIGO reports has been verified rather than merely predicted. Reading the material pool as an inference-time input lets the system run on materials nobody trained on. Neither of INDIGO's components would accomplish this alone. The published code, test sets and checkpoint let a laboratory supply its own measured $n$ and $k$ curves and run this today, on its own shelf of materials, without training anything.
+
+%=====================================================================
+\section*{Author contributions}
+\guide{CRediT}{
+\item Kalinsky: conceptualization, software, investigation, formal analysis, writing.
+\item Hinder: supervision, methodology.
+\item Leu: supervision, methodology.
+\item Kim: supervision, methodology.
+}
+
+\section*{Conflicts of interest}
+\guide{COI}{
+\item PPG pitched the project. \ph{disclosure wording | decision with Dr. Hinder}
+\item Two cited tools have coauthors on this author list: DoG\cite{dog} and JaxLayerLumos\cite{jll}. 
+}
+
+\section*{Data availability}
+\guide{DATA}{
+\item Digital Discovery rejects ``available on request'', and a data reviewer will run the code, so this section needs real DOIs. \ph{Zenodo DOIs | deposit}
+\item Deposit: code, both test tiers, the production checkpoint, and either the training corpus or the generator script with a seed manifest that reproduces it.
+\item The demo in \fp{huggingface_space/} is worth naming here.
+}
+
+
+\section*{Acknowledgements}
+AK was supported by the Allias/Holzman Undergraduate Research Award from the Department of Industrial Engineering at the University of Pittsburgh. This research was supported in part by the University of Pittsburgh Center for Research Computing and Data, RRID:SCR\_022735, through the resources provided. Specifically, this work used the H2P cluster, which is supported by NSF award number OAC-2117681. Claude Code (Anthropic) was used in developing the code repository, and Claude (Anthropic) was used with human writers in drafting this manuscript. The authors take full responsibility for the content.
+
+% References: Vancouver style, superscript numbers. Details in Appendix D.
+% TOC graphic ready: results/paper/figures/toc_graphic.tiff (8 x 4 cm, 600 dpi). Blurb of at most 250 characters still to write.
+
+%=====================================================================
+\appendix
+\section*{Appendix}
+\paragraph{Learning-rate law.}
+Model size $N$ and training examples $D$ are anti-correlated within each IsoFLOP curve, but not at a fixed ratio across them. Hence, a learning rate fitted against $N$ alone would have to absorb that variation into a single exponent. We tuned the rate at every point of every curve instead: seven rates per $(N, D)$ cell spaced by a factor of 1.85, extended wherever the optimum fell at an edge, with AdamW ($\beta_2 = 0.999$), batch size 256 and a cosine schedule held fixed. Each cell's optimum is the argmin of an Akima \cite{akima} interpolation of validation $\dE$ against $\log\eta$, following \cite{porian}; 38 of 42 cells bracket their optimum, and the 4 sitting at the grid edge are excluded. A plane in log space fits those 38 (Fig.~\ref{fig:lr_law}):
+\begin{equation}
+  \eta^*(N, D) = 4.2\times10^{5}\, N^{-0.69}\, D^{-0.72}, \qquad r^2 = 0.83,
+\end{equation}
+over $N$ from $8.1\times10^{4}$ to $1.8\times10^{7}$ parameters and $D$ from $3.5\times10^{5}$ to $3.6\times10^{7}$ examples. Fitting $N$ alone reaches only $r^2 = 0.50$, so both exponents carry real information; rules of this kind are usually reported against model size only. The law predicts the best rate for greedy decoding, about $1.9\times10^{-5}$ at the production size. The shipped rate, $3.1\times10^{-4}$, was instead chosen by a sweep at that size: it was the highest rate that did not diverge, and it gave the lowest full-pipeline $\dE$.
+
+\begin{figure}
+  \centering
+  \includegraphics[width=\textwidth]{fig_lr_law}
+  \caption{\textbf{The tuned learning rate lies close to one plane in
+$(\log N, \log D, \log\eta)$.} Each marker is the $\dE$-optimal rate of one
+IsoFLOP point at its own $N$ and $D$. Circles: optimum bracketed by stable rates
+on both sides. Triangles: closed from above by a diverging rate. Open circles:
+best rate at the grid edge, a bound only, excluded. The translucent plane is the
+fitted law, $\eta^* = 4.2\times10^{5} N^{-0.69} D^{-0.72}$ ($r^2 = 0.83$, 38
+points), with vertical lines as residuals. Star: the production configuration,
+swept separately and not used in the fit. \textbf{a}, oblique view.
+\textbf{b}, view along the plane.}
+  \label{fig:lr_law}
+\end{figure}
+
+\bibliographystyle{unsrtnat}
+\bibliography{references}
+
+\end{document}
