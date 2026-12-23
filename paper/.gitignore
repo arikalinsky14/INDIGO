@@ -1,0 +1,24 @@
+# LaTeX build output. Sources (*.tex, *.bib, figures) stay tracked.
+*.aux
+*.bbl
+*.bcf
+*.blg
+*.fdb_latexmk
+*.fls
+*.lof
+*.log
+*.lot
+*.nav
+*.out
+*.run.xml
+*.snm
+*.synctex
+*.synctex.gz
+*.synctex(busy)
+*.toc
+*.vrb
+*.xdv
+
+# Compiled papers (figures saved as PDF are not ignored)
+/main.pdf
+/esi.pdf
